@@ -1,4 +1,10 @@
-import type { RelayProtocol, ReportedServiceTier } from './types';
+import type { RelayProtocol, RelayReasoningEffort, ReportedServiceTier } from './types';
+
+export const RELAY_REASONING_EFFORTS: readonly RelayReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+
+export function normalizeReasoningEffort(value: unknown): RelayReasoningEffort | undefined {
+  return RELAY_REASONING_EFFORTS.find((effort) => effort === value);
+}
 
 export function sanitizeServiceTier(value: unknown): ReportedServiceTier | null {
   switch (value) {
@@ -105,16 +111,17 @@ export function buildRelayBody(
   model: string,
   systemPrompt: string,
   inputJson: string,
-  temperature: number,
   stream = false,
   fastMode = false,
+  reasoningEffort?: RelayReasoningEffort,
 ): Record<string, unknown> {
+  const effort = normalizeReasoningEffort(reasoningEffort);
   if (protocol === 'responses') {
     return {
       model,
       instructions: systemPrompt,
       input: inputJson,
-      temperature,
+      ...(effort ? { reasoning: { effort } } : {}),
       ...(stream ? { stream: true } : {}),
       ...(fastMode === true ? { service_tier: 'priority' } : {}),
     };
@@ -125,7 +132,7 @@ export function buildRelayBody(
       { role: 'system', content: systemPrompt },
       { role: 'user', content: inputJson },
     ],
-    temperature,
+    ...(effort ? { reasoning_effort: effort } : {}),
     stream,
     ...(fastMode === true ? { service_tier: 'priority' } : {}),
   };

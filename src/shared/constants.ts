@@ -61,6 +61,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   fallbackProviders: [],
   defaultTargetLang: resolveDefaultTargetLang(),
   defaultSourceLang: 'auto',
+  defaultPageDisplayMode: 'bilingual',
   providers: [
     {
       id: PRIVATE_RELAY_PROVIDER_ID,
@@ -70,7 +71,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
       baseUrl: '',
       model: '',
       protocol: 'chat-completions',
-      temperature: 0.2,
       timeoutMs: 25_000,
       maxConcurrency: 2,
       maxCharsPerRequest: 8_000,

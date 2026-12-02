@@ -16,6 +16,9 @@ interface HistoryEntry {
 const ERROR_KEYS: Record<string, string> = {
   NO_PROVIDER: 'sidepanel.noProvider',
   TRANSLATION_FAILED: 'sidepanel.translationFailed',
+  REASONING_EFFORT_REJECTED: 'options.reasoningEffortRejected',
+  RELAY_USAGE_LIMIT_REACHED: 'options.relayUsageLimitReached',
+  RELAY_USAGE_UNAVAILABLE: 'options.relayUsageUnavailable',
 };
 
 export function App() {

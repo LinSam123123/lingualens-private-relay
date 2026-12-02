@@ -17,6 +17,9 @@ import type { AutoPageState } from '../../shared/auto-page-policy';
 const ERROR_KEYS: Record<string, string> = {
   NO_PROVIDER: 'content.noProvider',
   TRANSLATION_FAILED: 'content.translationFailed',
+  REASONING_EFFORT_REJECTED: 'options.reasoningEffortRejected',
+  RELAY_USAGE_LIMIT_REACHED: 'options.relayUsageLimitReached',
+  RELAY_USAGE_UNAVAILABLE: 'options.relayUsageUnavailable',
 };
 
 function notifyPageTranslatePhase(phase: PageTranslatePhase) {
@@ -234,7 +237,6 @@ export function ContentApp({ onReady }: Props) {
 
   const startPageTranslation = useCallback(async () => {
     if (routeUrl.current !== location.href) await autoCheckRef.current();
-    const settings = settingsRef.current;
     const engine = engineRef.current;
     if (engine.listening) { engine.supplement(); return; }
     if (engine.running || pageStartPending.current) return;
@@ -254,10 +256,15 @@ export function ContentApp({ onReady }: Props) {
     }
 
     try {
+      const latest = !continuing
+        ? await browser.runtime.sendMessage({ type: 'GET_SETTINGS' }).catch(() => null) as MessageResponse<AppSettings> | null
+        : null;
+      if (epoch !== autoPageEpoch.current) return;
+      const settings = latest?.success ? latest.data : settingsRef.current;
       const config = {
         targetLang: settings?.defaultTargetLang ?? resolveDefaultTargetLang(),
         sourceLang: settings?.defaultSourceLang ?? 'auto',
-        displayMode,
+        displayMode: continuing ? displayMode : settings?.defaultPageDisplayMode ?? 'bilingual',
       };
       const armed = await browser.runtime.sendMessage({
         type: 'PAGE_AUTO_START', payload: { documentId: engine.documentSessionId, config },
@@ -272,6 +279,7 @@ export function ContentApp({ onReady }: Props) {
         await engine.continueWatching();
         return;
       }
+      setDisplayMode(config.displayMode);
       await engine.start(
         {
           ...config,

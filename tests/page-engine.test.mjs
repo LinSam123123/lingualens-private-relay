@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isTranslationBatchRequest } from '../src/background/message-policy.ts';
+import { MAX_BATCH_ITEMS } from '../src/shared/page-limits.ts';
 
 import {
   buildBatches,
@@ -26,6 +28,43 @@ test('assigns stable part IDs and preserves DOM ownership', () => {
     'segment-000002-part-1',
   ]);
   assert.deepEqual(items.map((item) => item.domItemId), ['segment-000001', 'segment-000002']);
+});
+
+test('splitting respects the limit at punctuation and keeps a surrogate pair together', () => {
+  const punctuation = splitText('a'.repeat(500) + '\u3002Tail', 500);
+  assert.deepEqual(punctuation.map((chunk) => chunk.length), [500, 5]);
+  const supplementary = 'a'.repeat(499) + '\u{20000}Tail';
+  const chunks = splitText(supplementary, 500);
+  assert.equal(chunks.join(''), supplementary);
+  assert.equal(chunks[0].length, 499);
+});
+
+test('an unlimited item preference still splits batches accepted by the message router', () => {
+  const items = buildNetworkItems(
+    Array.from({ length: MAX_BATCH_ITEMS + 100 }, (_, index) => ({ id: 'node-' + index, text: 'Go' })),
+    12_000,
+  );
+  const batches = buildBatches(items, 12_000, 0);
+  assert.deepEqual(batches.map((batch) => batch.items.length), [MAX_BATCH_ITEMS, 100]);
+  for (const { batchId, requestId, items } of batches) {
+    assert.equal(isTranslationBatchRequest({
+      taskId: 'task-test', sessionId: 'session-test', batchId, requestId,
+      sourceLang: 'en', targetLang: 'zh',
+      items: items.map(({ id, text }) => ({ id, text })),
+    }), true);
+  }
+});
+
+test('a node that needs too many requests leaves space for later complete nodes', () => {
+  const items = buildNetworkItems([
+    { id: 'first', text: 'A'.repeat(30) },
+    { id: 'oversized', text: 'Long '.repeat(45) },
+    { id: 'last', text: 'Done' },
+  ], 100);
+  const skipped = [];
+  const batches = buildBatches(items, 100, 0, { maxRequests: 1, skipNode: (id) => skipped.push(id) });
+  assert.deepEqual(batches.flatMap((batch) => batch.items.map((item) => item.domItemId)), ['first', 'last']);
+  assert.deepEqual(skipped, ['oversized']);
 });
 
 test('batches by actual character limit and assigns stable batch IDs', () => {

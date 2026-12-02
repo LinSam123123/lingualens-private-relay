@@ -49,10 +49,10 @@ test('chat SSE handles split UTF-8, CRLF, comments, and escaped newlines', () =>
   assert.equal(events.filter((entry) => entry.type === 'text-delta').length, 1);
   assert.equal(terminalOf(events)?.kind, 'completed');
   assert.match(JSONL_OUTPUT_RULES, /JSONL/);
-  const body = buildRelayBody('chat-completions', 'manual-model', 'system', '{}', 0.2, true);
+  const body = buildRelayBody('chat-completions', 'manual-model', 'system', '{}', true);
   assert.equal(body.stream, true);
   assert.equal('response_format' in body, false);
-  const quiet = buildRelayBody('chat-completions', 'manual-model', 'system', '{}', 0.2, false);
+  const quiet = buildRelayBody('chat-completions', 'manual-model', 'system', '{}', false);
   assert.equal(quiet.stream, false);
 });
 
@@ -66,7 +66,7 @@ test('responses uses output deltas, ignores reasoning and done text, and accepts
   assert.deepEqual(itemsFrom(events), translated);
   assert.equal(events.filter((entry) => entry.type === 'text-delta').length, 1);
   assert.equal(terminalOf(events)?.kind, 'completed');
-  const body = buildRelayBody('responses', 'manual-model', JSONL_OUTPUT_RULES, '{}', 0.2, true);
+  const body = buildRelayBody('responses', 'manual-model', JSONL_OUTPUT_RULES, '{}', true);
   assert.equal(body.stream, true);
   assert.equal('text' in body, false);
 });

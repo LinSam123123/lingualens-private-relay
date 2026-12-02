@@ -28,16 +28,34 @@ test('parses pure and fenced JSON while preserving stable IDs', () => {
   assert.throws(() => parseTranslationEnvelope('not json'), /RESPONSE_FORMAT_INCOMPATIBLE/);
 });
 
-test('builds protocol-specific bodies without structured-output parameters', () => {
-  const chat = buildRelayBody('chat-completions', 'manual-model', 'system', '{}', 0.2);
+test('builds both relay bodies without temperature or structured-output parameters', () => {
+  const chat = buildRelayBody('chat-completions', 'manual-model', 'system', '{}');
   assert.equal(chat.model, 'manual-model');
   assert.equal('response_format' in chat, false);
+  assert.equal('temperature' in chat, false);
   assert.equal(Array.isArray(chat.messages), true);
 
-  const responses = buildRelayBody('responses', 'manual-model', 'system', '{}', 0.2);
+  const responses = buildRelayBody('responses', 'manual-model', 'system', '{}');
   assert.equal(responses.instructions, 'system');
   assert.equal(responses.input, '{}');
   assert.equal('text' in responses, false);
+  assert.equal('temperature' in responses, false);
+});
+
+test('sends explicit reasoning effort in the selected protocol and omits default or invalid values', () => {
+  for (const protocol of ['chat-completions', 'responses']) {
+    for (const effort of [undefined, '', 'default', { effort: 'low' }]) {
+      const body = buildRelayBody(protocol, 'manual-model', 'system', '{}', true, false, effort);
+      assert.equal('reasoning' in body, false);
+      assert.equal('reasoning_effort' in body, false);
+    }
+    for (const effort of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']) {
+      const body = buildRelayBody(protocol, 'manual-model', 'system', '{}', true, true, effort);
+      assert.deepEqual(body.reasoning, protocol === 'responses' ? { effort } : undefined);
+      assert.equal(body.reasoning_effort, protocol === 'chat-completions' ? effort : undefined);
+      assert.equal(body.service_tier, 'priority');
+    }
+  }
 });
 
 test('redirect diagnostics instruct users to enter the final Base URL', async () => {

@@ -1,6 +1,9 @@
 export const DYNAMIC_SETTLE_MS = 500;
 export const VIEWPORT_MARGIN = 600;
 
+const MENU_SELECTOR = '[role="menu"],[popover],.dropdown-menu,.menu-list,.dropdown-content';
+const MENU_TRIGGER_SELECTOR = 'button,a,[role="button"],[aria-haspopup],[aria-controls],[aria-owns],[popovertarget]';
+
 function elementFor(node: Node): Element | null {
   return node.nodeType === 1 ? node as Element : node.parentElement;
 }
@@ -55,12 +58,48 @@ export class DynamicPageObserver {
     this.mutation.observe(document.documentElement ?? document.body, {
       childList: true, subtree: true, characterData: true, attributes: true,
       attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'contenteditable',
-        'open', 'aria-expanded', 'aria-controls', 'data-state', 'inert'],
+        'open', 'aria-expanded', 'aria-controls', 'aria-owns', 'popover', 'popovertarget', 'data-state', 'inert'],
     });
     for (const type of ['toggle', 'transitionend', 'animationend']) {
       document.addEventListener?.(type, this.onReveal, true);
     }
+    for (const type of ['pointerover', 'focusin']) {
+      document.addEventListener?.(type, this.onMenuInteraction, true);
+    }
   }
+
+  private onMenuInteraction = (event: Event): void => {
+    const target = event.target as Node | null;
+    if (!target || isExtensionNode(target)) return;
+    const element = elementFor(target);
+    if (!element) return;
+    const related = (event as MouseEvent | FocusEvent).relatedTarget as Node | null;
+    const entered = (root: Element) => !related?.nodeType || !root.contains(related);
+    const menu = element.closest(MENU_SELECTOR);
+    if (menu && entered(menu)) this.schedule(menu);
+    const trigger = element.closest(MENU_TRIGGER_SELECTOR);
+    if (!trigger || !entered(trigger)) return;
+
+    if (this.scheduleLinkedPanels(trigger)) return;
+    // CSS-only menus can become visible without a mutation or a transition.
+    let scope = trigger.parentElement;
+    for (let depth = 0; depth < 4 && scope && scope !== document.body && scope !== document.documentElement; depth++) {
+      if (this.scheduleVisibleMenus(scope)) return;
+      scope = scope.parentElement;
+    }
+    const popup = trigger.getAttribute('aria-haspopup');
+    if (popup === 'true' || popup === 'menu') this.scheduleVisibleMenus(document);
+  };
+
+  private scheduleVisibleMenus(scope: ParentNode): boolean {
+    let scheduled = 0;
+    for (const menu of scope.querySelectorAll(MENU_SELECTOR)) {
+      if (isExtensionNode(menu) || !menu.getClientRects().length || !nearViewport(menu)) continue;
+      this.schedule(menu);
+      if (++scheduled >= 16) break;
+    }
+    return scheduled > 0;
+  };
 
   private onReveal = (event: Event): void => {
     const target = event.target as Node | null;
@@ -70,13 +109,24 @@ export class DynamicPageObserver {
   private scheduleReveal(node: Node): void {
     if (isExtensionNode(node)) return;
     this.schedule(node);
-    // The expanded control and its article panel are often siblings.
-    const controls = elementFor(node)?.getAttribute?.('aria-controls') ?? '';
+    const control = elementFor(node);
+    if (control) this.scheduleLinkedPanels(control);
+  }
+
+  private scheduleLinkedPanels(control: Element): boolean {
+    // A trigger may refer to a panel mounted elsewhere in the document.
+    const controls = ['aria-controls', 'aria-owns', 'popovertarget']
+      .map((name) => control.getAttribute?.(name) ?? '').join(' ');
+    let scheduled = false;
     for (const id of controls.split(/\s+/).slice(0, 16)) {
       if (!id || id.length > 128) continue;
       const panel = document.getElementById?.(id);
-      if (panel) this.schedule(panel);
+      if (panel && !isExtensionNode(panel)) {
+        this.schedule(panel);
+        scheduled = true;
+      }
     }
+    return scheduled;
   }
 
   schedule(node: Node, settle = true): void {
@@ -135,6 +185,9 @@ export class DynamicPageObserver {
     this.intersection.disconnect();
     for (const type of ['toggle', 'transitionend', 'animationend']) {
       document.removeEventListener?.(type, this.onReveal, true);
+    }
+    for (const type of ['pointerover', 'focusin']) {
+      document.removeEventListener?.(type, this.onMenuInteraction, true);
     }
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;

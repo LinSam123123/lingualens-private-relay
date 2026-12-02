@@ -5,6 +5,7 @@ import type {
   ConnectionTestResult,
   ModelListResult,
   ProviderConfig,
+  RelayUsageSummary,
   TranslateRequest,
   MessageResponse,
   TranslateResult,
@@ -19,6 +20,8 @@ import { canUseLocalKeyStorage } from './storage-access';
 import { validateBaseUrl } from '../shared/url-policy';
 import { publicCredentialIsolationProbe } from '../shared/credential-isolation';
 import { isOrdinaryHttpTabUrl } from '../shared/translatable-tab';
+import { normalizeReasoningEffort } from '../shared/relay-protocol';
+import { enforceRelayUsageLimits, fetchRelayUsage, normalizeRelayUsageLimits } from './relay-usage';
 import {
   isOptionsSender,
   isOwnExtensionSender,
@@ -92,9 +95,18 @@ function normalizeSettings(settings: AppSettings): AppSettings {
   } as ProviderConfig);
   return {
     ...settings,
+    relayUsageLimits: normalizeRelayUsageLimits(settings.relayUsageLimits),
+    defaultPageDisplayMode: settings.defaultPageDisplayMode === 'replace' ? 'replace' : 'bilingual',
     defaultProvider: PRIVATE_RELAY_PROVIDER_ID,
     fallbackProviders: [],
-    providers: [{ ...relay, id: PRIVATE_RELAY_PROVIDER_ID, type: 'relay', enabled: true, fastMode: relay.fastMode === true }],
+    providers: [{
+      ...relay,
+      id: PRIVATE_RELAY_PROVIDER_ID,
+      type: 'relay',
+      enabled: true,
+      fastMode: relay.fastMode === true,
+      reasoningEffort: normalizeReasoningEffort(relay.reasoningEffort),
+    }],
     keyStorageMode: normalizeSecretStorageMode(settings.keyStorageMode, {
       local: canUseLocalKeyStorage(),
       persistent: canUsePersistentKeyStorage(),
@@ -108,8 +120,8 @@ function translationConfigFingerprint(settings: AppSettings): string {
     baseUrl: relay?.baseUrl ?? '',
     model: relay?.model ?? '',
     protocol: relay?.protocol ?? 'chat-completions',
-    temperature: relay?.temperature ?? 0.2,
     fastMode: relay?.fastMode === true,
+    reasoningEffort: relay?.reasoningEffort,
     promptTemplate: settings.promptTemplate ?? '',
   });
 }
@@ -198,7 +210,7 @@ function buildProviderChain(settings: AppSettings): ProviderConfig[] {
 async function translateWithProvider(
   request: TranslateRequest,
   providerConfig: ProviderConfig,
-  promptTemplate?: string,
+  settings: AppSettings,
 ): Promise<TranslateResult> {
   const cacheEpoch = cacheGeneration();
   const cached = await getCached(
@@ -207,11 +219,12 @@ async function translateWithProvider(
   if (cached) return cached;
 
   let config = providerConfig;
-  if (promptTemplate && !config.systemPrompt) {
-    config = { ...config, systemPrompt: promptTemplate };
+  if (settings.promptTemplate && !config.systemPrompt) {
+    config = { ...config, systemPrompt: settings.promptTemplate };
   }
 
-  config = { ...config, apiKey: await getApiKey((await getSettings()).keyStorageMode) };
+  config = { ...config, apiKey: await getApiKey(settings.keyStorageMode) };
+  await enforceRelayUsageLimits(config, settings.relayUsageLimits);
   const provider = providerManager.getProvider(config, { useCache: false });
   const result = await provider.translate(request);
 
@@ -234,7 +247,7 @@ export async function handleTranslate(
 
   for (const providerConfig of chain) {
     try {
-      const result = await translateWithProvider(request, providerConfig, settings.promptTemplate);
+      const result = await translateWithProvider(request, providerConfig, settings);
       return { success: true, data: result };
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'TRANSLATION_FAILED';
@@ -254,6 +267,7 @@ export async function handleVerifyConfig(
     validateBaseUrl(providerConfig.baseUrl);
     const settings = await getSettings();
     const apiKey = providerConfig.apiKey?.trim() || await getApiKey(settings.keyStorageMode);
+    await enforceRelayUsageLimits({ baseUrl: providerConfig.baseUrl, apiKey }, settings.relayUsageLimits);
     const provider = providerManager.getProvider({ ...providerConfig, apiKey }, { useCache: false });
     const result = await provider.translate({
       text: 'Hello',
@@ -283,11 +297,9 @@ async function configuredRelayRuntime(): Promise<{ relay: RelayAdapter; config: 
   const config = {
     ...settings.providers[0],
     ...(settings.promptTemplate ? { systemPrompt: settings.promptTemplate } : {}),
-  };
-  const relay = providerManager.getProvider({
-    ...config,
     apiKey: await getApiKey(settings.keyStorageMode),
-  }, { useCache: false }) as RelayAdapter;
+  };
+  const relay = providerManager.getProvider(config, { useCache: false }) as RelayAdapter;
   return { relay, config };
 }
 
@@ -327,6 +339,7 @@ async function handleTranslationBatch(
       frameId,
       relay,
       config,
+      async () => enforceRelayUsageLimits(config, (await getSettings()).relayUsageLimits),
     );
     const sourceById = new Map(missing.map((item) => [item.id, item.text]));
     await Promise.all(scheduled.items.map(async (item) => {
@@ -361,11 +374,23 @@ async function handleGetModels(): Promise<MessageResponse<ModelListResult>> {
 
 async function handleTestConnection(): Promise<MessageResponse<ConnectionTestResult>> {
   try {
-    const relay = await configuredRelay();
-    const data = await singleFlight('connection-test', () => relay.testConnectionDetailed());
+    const data = await singleFlight('connection-test', async () => {
+      const { relay, config } = await configuredRelayRuntime();
+      await enforceRelayUsageLimits(config, (await getSettings()).relayUsageLimits);
+      return relay.testConnectionDetailed();
+    });
     return { success: true, data };
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : 'CONNECTION_FAILED' };
+  }
+}
+
+async function handleGetRelayUsage(): Promise<MessageResponse<RelayUsageSummary>> {
+  try {
+    const settings = await getSettings();
+    return { success: true, data: await fetchRelayUsage(settings.providers[0].baseUrl, await getApiKey(settings.keyStorageMode)) };
+  } catch (error) {
+    return { success: false, error: error instanceof Error && error.message === 'NO_API_KEY' ? 'NO_API_KEY' : 'RELAY_USAGE_UNAVAILABLE' };
   }
 }
 
@@ -411,6 +436,9 @@ export async function handleMessage(
     case 'GET_MODELS':
       if (!isOptionsSender(sender, extensionId)) return { success: false, error: 'OPTIONS_ONLY' };
       return handleGetModels();
+    case 'GET_RELAY_USAGE':
+      if (!isOptionsSender(sender, extensionId)) return { success: false, error: 'OPTIONS_ONLY' };
+      return handleGetRelayUsage();
     case 'TEST_CONNECTION':
       if (!isOptionsSender(sender, extensionId)) return { success: false, error: 'OPTIONS_ONLY' };
       return handleTestConnection();

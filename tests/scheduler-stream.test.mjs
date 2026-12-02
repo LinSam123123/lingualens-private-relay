@@ -75,6 +75,37 @@ test('budget consumption is atomic and checkpoints do not store text', async () 
   assert.equal(browser.writes() > before, true);
 });
 
+test('a relay budget stop prevents page dispatch and allows manual retry once the limit is raised', async () => {
+  installBrowser();
+  const { TranslationScheduler } = await import('../src/background/scheduler.ts');
+  const scheduler = new TranslationScheduler();
+  const settings = { ...config(1), streamTranslations: false };
+  let blocked = true;
+  let sent = 0;
+  const relay = {
+    async translateItems(items) {
+      sent++;
+      return new Map(items.map(({ id }) => [id, 'Translated']));
+    },
+  };
+  const guard = async () => {
+    if (blocked) throw new Error('RELAY_USAGE_LIMIT_REACHED');
+  };
+  const batch = { ...request('batch-usage'), taskId: 'task-usage-budget' };
+  const refused = await scheduler.submit(batch, 3, 0, relay, settings, guard);
+  assert.equal(refused.status, 'failed');
+  assert.equal(refused.items[0].error, 'RELAY_USAGE_LIMIT_REACHED');
+  assert.equal(refused.requestsUsed, 0);
+  assert.equal(refused.charsUsed, 0);
+  assert.equal(sent, 0);
+
+  blocked = false;
+  const retried = await scheduler.submit({ ...batch, manualRetryFailed: true }, 3, 0, relay, settings, guard);
+  assert.equal(retried.status, 'completed');
+  assert.equal(retried.requestsUsed, 1);
+  assert.equal(sent, 1);
+});
+
 test('stream outcomes keep partial successes and do not claim idempotent retries', async () => {
   const { classifyStreamItems, manualRetryDoesNotClaimIdempotency } = await import('../src/background/scheduler-policy.ts');
   const partial = classifyStreamItems({

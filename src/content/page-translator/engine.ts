@@ -46,6 +46,7 @@ export interface TranslateProgress {
   abnormalBatches: number;
   listening?: boolean;
   budgetExhausted?: boolean;
+  budgetSkippedNodes?: number;
   channelDisconnected?: boolean;
   navigationWaiting?: boolean;
   failures?: Array<{ kind: FailureKind; count: number }>;
@@ -85,6 +86,7 @@ export class PageTranslateEngine {
   private pendingDynamic = new Map<string, DomTranslationItem>();
   private deferredBatches: BatchDefinition[] = [];
   private budgetExhausted = false;
+  private budgetSkippedNodes = new Map<Text, string>();
   private suspended = false;
   private portLost = false;
   private journalCharged = false;
@@ -143,20 +145,32 @@ export class PageTranslateEngine {
     this.progressListener = onProgress;
     this.taskId = crypto.randomUUID();
     this.sessionOptions = { ...options };
-    this.domItems = !options.visibleOnly || (!document.hidden && !this.isPaused)
-      ? extractTranslationItems(document.body, options.maxPageChars, (node) =>
-        !options.visibleOnly || Boolean(node.parentElement && nearViewport(node.parentElement)))
-        .map((item) => this.revisions.claim(item)!).filter(Boolean)
+    const candidates = !options.visibleOnly || (!document.hidden && !this.isPaused)
+      ? extractTranslationItems(
+        document.body,
+        options.maxPageChars,
+        (node) => !options.visibleOnly || Boolean(node.parentElement && nearViewport(node.parentElement)),
+        (node, originalText) => this.budgetSkippedNodes.set(node, originalText),
+      )
       : [];
-    this.domById = new Map(this.domItems.map((item) => [item.id, item]));
-    if (options.continuous) this.watch();
 
-    const networkItems = buildNetworkItems(this.domItems, options.maxCharsPerRequest);
+    const byId = new Map(candidates.map((item) => [item.id, item]));
     this.batches = buildBatches(
-      networkItems,
+      buildNetworkItems(candidates, options.maxCharsPerRequest),
       options.maxCharsPerRequest,
       options.maxItemsPerRequest,
-    ).slice(0, options.maxPageRequests);
+      {
+        maxRequests: options.maxPageRequests,
+        skipNode: (id) => {
+          const item = byId.get(id)!;
+          this.budgetSkippedNodes.set(item.node, item.originalText);
+          byId.delete(id);
+        },
+      },
+    );
+    this.domItems = Array.from(byId.values(), (item) => this.revisions.claim(item)!);
+    this.domById = new Map(this.domItems.map((item) => [item.id, item]));
+    if (options.continuous) this.watch();
     const scheduledItems = this.batches.flatMap((batch) => batch.items);
     for (const item of scheduledItems) {
       const list = this.chunksByDomId.get(item.domItemId) ?? [];
@@ -171,6 +185,7 @@ export class PageTranslateEngine {
       unknown: 0,
       cancelled: 0,
       abnormalBatches: 0,
+      budgetSkippedNodes: this.budgetSkippedNodes.size,
     };
     onProgress({ ...this.progress });
 
@@ -215,16 +230,19 @@ export class PageTranslateEngine {
     });
     for (const candidate of extractTranslationItems(root, options.maxPageChars, (node) => {
       const parent = node.parentElement;
-      if (parent && nearViewport(parent)) return true;
+      if (parent && nearViewport(parent)) {
+        const existing = this.revisions.itemFor(node);
+        if (existing) this.domRefresh.add(existing.id);
+        return !existing;
+      }
       if (parent) this.observer?.defer(parent);
       return false;
+    }, (node, originalText) => {
+      this.budgetSkippedNodes.set(node, originalText);
     })) {
       const item = this.revisions.claim(candidate);
-      if (!item) {
-        const existing = this.revisions.itemFor(candidate.node);
-        if (existing) this.domRefresh.add(existing.id);
-        continue;
-      }
+      if (!item) continue;
+      this.budgetSkippedNodes.delete(item.node);
       // A reused node no longer owns any marker belonging to its previous revision.
       for (const previous of this.domItems.filter((entry) => entry.node === item.node)) {
         for (const marker of this.bilingualMarkers.filter((entry) => entry.dataset.lingualensFor === previous.id)) marker.remove();
@@ -502,13 +520,16 @@ export class PageTranslateEngine {
         this.recordBatchFailure(batch, 'interrupted/unknown', response?.error ?? 'BACKGROUND_UNAVAILABLE');
       } else {
         const result = response.data as TranslationBatchResult;
-        if (result.items.some((item) => item.error === 'PAGE_BUDGET_EXCEEDED')) this.budgetExhausted = true;
+        this.recordBudgetFailures(batch, result);
         this.applyBatchResult(result, this.displayMode);
       }
     } catch {
       const recovered = await this.recoverBatch(request, identity);
       if (!this.isCurrent(identity)) return;
-      if (recovered) this.applyBatchResult(recovered, this.displayMode);
+      if (recovered) {
+        this.recordBudgetFailures(batch, recovered);
+        this.applyBatchResult(recovered, this.displayMode);
+      }
       else {
         this.portLost = true;
         this.journalCharged = true;
@@ -524,6 +545,16 @@ export class PageTranslateEngine {
 
   private currentIdentity(): { taskId: string; sessionId: string; generation: number } {
     return { taskId: this.taskId, sessionId: this.sessionId, generation: this.generation };
+  }
+
+  private recordBudgetFailures(batch: BatchDefinition, result: TranslationBatchResult): void {
+    const denied = new Set(result.items.filter((item) => item.error === 'PAGE_BUDGET_EXCEEDED').map((item) => item.id));
+    if (!denied.size) return;
+    this.budgetExhausted = true;
+    for (const chunk of batch.items) {
+      const item = this.domById.get(chunk.domItemId);
+      if (item && denied.has(chunk.id)) this.budgetSkippedNodes.set(item.node, item.originalText);
+    }
   }
 
   private isCurrent(identity: { taskId: string; sessionId: string; generation: number }): boolean {
@@ -794,6 +825,9 @@ export class PageTranslateEngine {
   }
 
   private recountProgress(): void {
+    for (const [node, originalText] of this.budgetSkippedNodes) {
+      if (node.isConnected === false || node.textContent !== originalText) this.budgetSkippedNodes.delete(node);
+    }
     const scheduledItems = this.batches.flatMap((batch) => batch.items);
     let done = 0;
     let errors = 0;
@@ -828,6 +862,7 @@ export class PageTranslateEngine {
       abnormalBatches: this.abnormalBatchCount(),
       listening: this.listening,
       budgetExhausted: this.budgetExhausted,
+      budgetSkippedNodes: this.budgetSkippedNodes.size,
       channelDisconnected: this.portLost,
       navigationWaiting: this.navigationWaiting,
       failures: [...failures].map(([kind, count]) => ({ kind, count })),
@@ -871,6 +906,7 @@ export class PageTranslateEngine {
     this.revisions = new NodeRevisions();
     this.sessionOptions = null;
     this.budgetExhausted = false;
+    this.budgetSkippedNodes.clear();
     this.suspended = false;
     this.portLost = false;
     this.journalCharged = false;

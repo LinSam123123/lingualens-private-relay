@@ -28,7 +28,7 @@
     "test:storage-access": "node --experimental-strip-types --test tests/storage-access.test.mjs",
     "test:side-panel": "node --experimental-strip-types --test tests/side-panel.test.mjs",
     "test:credential-idb": "node --experimental-strip-types --test tests/credential-idb.test.mjs",
-    "test:relay": "node --experimental-strip-types --test tests/relay.test.mjs",
+    "test:relay": "node --experimental-strip-types --test tests/relay.test.mjs tests/relay-usage.test.mjs",
     "test:relay-stream": "node --experimental-strip-types --test tests/relay-stream.test.mjs",
     "test:relay-adapter-stream": "node --experimental-strip-types --test tests/relay-adapter-stream.test.mjs",
     "test:fast-mode": "node --experimental-strip-types --test tests/fast-mode.test.mjs",
@@ -54,7 +54,7 @@
   },
   "dependencies": {
     "@wxt-dev/module-react": "^1.2.2",
-    "i18next": "^26.3.1",
+    "i18next": "^26.3.4",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
     "react-i18next": "^17.0.8",

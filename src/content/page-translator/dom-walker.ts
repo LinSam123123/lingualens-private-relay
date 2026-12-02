@@ -8,8 +8,7 @@ const SKIP_TAGS = new Set([
 ]);
 
 const SKIP_ROLES = new Set([
-  'tooltip', 'option', 'listbox', 'menu', 'menuitem', 'menuitemcheckbox',
-  'menuitemradio', 'combobox', 'tree', 'treeitem',
+  'tooltip', 'option', 'listbox', 'combobox',
 ]);
 
 const BLOCK_TAGS = new Set([
@@ -45,16 +44,12 @@ const FILE_EXT_RE = /\.(tsx?|jsx?|mjs|cjs|vue|svelte|py|rb|rs|go|java|kt|scala|c
  * - Pure numbers (with optional commas, dots, percent, currency symbols)
  * - A single word that is a well-known brand/tech term
  * - Pure punctuation or symbols
- * - Very short content (single character)
+ * - Standalone ASCII letters, which are often icons or initials
  * - URLs, emails, file paths (absolute, relative, and bare filenames)
  */
 function shouldSkipTranslation(text: string): boolean {
   const trimmed = text.trim();
-  if (trimmed.length <= 1) return true;
-
-  if (/^[\d,.\s%$€¥£+\-*/=()]+$/.test(trimmed)) return true;
-
-  if (/^[^\w\s]+$/.test(trimmed)) return true;
+  if (!/\p{L}/u.test(trimmed) || /^[a-z]$/i.test(trimmed)) return true;
 
   if (/^(https?:\/\/|www\.|\.{0,2}\/[\w/@.-]+|\S+@\S+\.\S+)/.test(trimmed)) return true;
 
@@ -110,26 +105,16 @@ function stableNodeId(node: Text): string {
 
 function isVisible(el: Element): boolean {
   const style = getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'
+    || style.contentVisibility === 'hidden' || style.opacity === '0') return false;
   if (el.hasAttribute('hidden')) return false;
   return true;
 }
 
-function isPopupOverlay(el: Element): boolean {
-  const style = getComputedStyle(el);
-  const position = style.position;
-  if (position !== 'absolute' && position !== 'fixed') return false;
-  const role = el.getAttribute('role');
-  if (role && SKIP_ROLES.has(role)) return true;
-  const cls = el.className;
-  if (typeof cls === 'string' && SKIP_CLASS_RE.test(cls)) return true;
-  return false;
-}
-
-const SKIP_CLASS_RE = /\b(tooltip|select-menu|menu-list|listbox|menu-item|dropdown-item|tippy)\b/i;
+const SKIP_CLASS_RE = /(?:^|\s)(?:tooltip|select-menu|listbox|tippy(?:-[\w-]+)?)(?=\s|$)/i;
 const SR_ONLY_RE = /\b(sr-only|visually-hidden|visuallyhidden|screen-reader-only|screenreader)\b/i;
 
-function isInsideSkipTag(node: Node, root: Element): boolean {
+function isInsideSkipTag(node: Node): boolean {
   let current = node.parentElement;
   while (current) {
     if (SKIP_TAGS.has(current.tagName)) return true;
@@ -435,13 +420,7 @@ export function extractSegments(
 ): TextSegment[] {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
-      if (!node.textContent?.trim()) return NodeFilter.FILTER_REJECT;
-      if (isInsideSkipTag(node, root)) return NodeFilter.FILTER_REJECT;
-      const parent = node.parentElement;
-      if (!parent) return NodeFilter.FILTER_REJECT;
-      if (!isVisible(parent)) return NodeFilter.FILTER_REJECT;
-      if (isPopupOverlay(parent)) return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
+      return isEligibleTranslationNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
     },
   });
 
@@ -476,11 +455,11 @@ export function extractSegments(
 }
 
 export function isEligibleTranslationNode(node: Node): boolean {
-  if (!node.textContent?.trim() || isInsideSkipTag(node, document.body)) return false;
+  if (!node.textContent?.trim() || isInsideSkipTag(node)) return false;
   const parent = node.parentElement;
   if (!parent || parent.isContentEditable) return false;
   if (parent.closest('[contenteditable]:not([contenteditable="false"])')) return false;
-  return isVisible(parent) && !isPopupOverlay(parent);
+  return true;
 }
 
 /** Extracts a snapshot or dirty subtree while keeping a one-to-one DOM node mapping. */
@@ -488,6 +467,7 @@ export function extractTranslationItems(
   root: Element = document.body,
   maxPageChars = 100_000,
   includeNode: (node: Text) => boolean = () => true,
+  onOverBudget?: (node: Text, originalText: string) => void,
 ): DomTranslationItem[] {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
@@ -499,11 +479,13 @@ export function extractTranslationItems(
   let chars = 0;
   let node: Text | null;
   while ((node = walker.nextNode() as Text | null)) {
-    if (!includeNode(node)) continue;
     const originalText = node.textContent ?? '';
     const text = originalText.trim();
-    if (shouldSkipTranslation(text)) continue;
-    if (chars + text.length > maxPageChars) break;
+    if (shouldSkipTranslation(text) || !includeNode(node)) continue;
+    if (chars + text.length > maxPageChars) {
+      onOverBudget?.(node, originalText);
+      continue;
+    }
     const leadingWhitespace = originalText.match(/^\s*/)?.[0] ?? '';
     const trailingWhitespace = originalText.match(/\s*$/)?.[0] ?? '';
     items.push({

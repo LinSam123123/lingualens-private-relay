@@ -1,4 +1,5 @@
 import type { TranslateRequest, TranslationBatchRequest } from '../shared/types';
+import { MAX_BATCH_ITEMS } from '../shared/page-limits.ts';
 
 export interface RuntimeSenderLike {
   id?: string;
@@ -12,7 +13,15 @@ export function isOwnExtensionSender(sender: RuntimeSenderLike, extensionId: str
 }
 
 export function isOptionsSender(sender: RuntimeSenderLike, extensionId: string): boolean {
-  return isOwnExtensionSender(sender, extensionId) && Boolean(sender.url?.endsWith('/options.html'));
+  if (!isOwnExtensionSender(sender, extensionId) || !sender.url) return false;
+  try {
+    const url = new URL(sender.url);
+    return url.pathname === '/options.html'
+      && ((url.protocol === 'chrome-extension:' && url.hostname === extensionId)
+        || url.protocol === 'moz-extension:');
+  } catch {
+    return false;
+  }
 }
 
 export function isTranslateRequest(value: unknown): value is TranslateRequest {
@@ -43,7 +52,7 @@ export function isTranslationBatchRequest(value: unknown): value is TranslationB
     if (request[field] !== undefined && typeof request[field] !== 'boolean') return false;
   }
   if (request.generation !== undefined && (!Number.isInteger(request.generation) || (request.generation as number) < 1)) return false;
-  if (!Array.isArray(request.items) || !request.items.length || request.items.length > 4000) return false;
+  if (!Array.isArray(request.items) || !request.items.length || request.items.length > MAX_BATCH_ITEMS) return false;
   const ids = new Set<string>();
   let chars = 0;
   for (const item of request.items) {

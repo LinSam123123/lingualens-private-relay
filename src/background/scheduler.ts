@@ -43,6 +43,8 @@ interface PendingBatch {
   config: ProviderConfig;
   resolve: (result: TranslationBatchResult) => void;
   enqueuedAt: number;
+  beforeDispatch?: () => Promise<void>;
+  automaticRetries?: number;
 }
 
 interface RuntimeTask {
@@ -115,6 +117,7 @@ export class TranslationScheduler {
     frameId: number,
     relay: RelayAdapter,
     config: ProviderConfig,
+    beforeDispatch?: () => Promise<void>,
   ): Promise<TranslationBatchResult> {
     this.validateRequest(request, config);
     if (request.requiresExistingTask && !await getTaskJournal(request.taskId, request.sessionId)) {
@@ -161,6 +164,7 @@ export class TranslationScheduler {
         config,
         resolve,
         enqueuedAt: Date.now(),
+        beforeDispatch,
       });
       void this.dispatch();
     });
@@ -187,7 +191,7 @@ export class TranslationScheduler {
       const pending = entry.queue.shift()!;
       this.running++;
       const operation = this.execute(pending, entry)
-        .then(pending.resolve)
+        .then((result) => { if (result) pending.resolve(result); })
         .catch(async () => {
           const journal = await getTaskJournal(pending.request.taskId, pending.request.sessionId).catch(() => null);
           const status = entry.cancelled ? 'cancelled' : 'interrupted/unknown';
@@ -208,15 +212,24 @@ export class TranslationScheduler {
     }
   }
 
-  private async execute(pending: PendingBatch, runtime: RuntimeTask): Promise<TranslationBatchResult> {
+  private async execute(pending: PendingBatch, runtime: RuntimeTask): Promise<TranslationBatchResult | null> {
     const { request, config, relay } = pending;
     const chars = request.items.reduce((sum, item) => sum + item.text.length, 0);
     const initial = await getTaskJournal(request.taskId, request.sessionId);
     let attempt = initial?.batches[request.batchId]?.attempt ?? 0;
-    let automaticRetries = 0;
+    let automaticRetries = pending.automaticRetries ?? 0;
     let queuedMs = Math.max(0, Date.now() - pending.enqueuedAt);
 
     while (true) {
+      let blocked: string | undefined;
+      if (pending.beforeDispatch && !runtime.cancelled && !runtime.paused) {
+        try {
+          await pending.beforeDispatch();
+        } catch (error) {
+          const code = error instanceof Error ? error.message : '';
+          blocked = ['RELAY_USAGE_LIMIT_REACHED', 'NO_API_KEY'].includes(code) ? code : 'RELAY_USAGE_UNAVAILABLE';
+        }
+      }
       if (runtime.cancelled) {
         const journal = await transitionBatch(request.taskId, request.batchId, 'cancelled');
         this.recordAttempt(request, {
@@ -227,6 +240,15 @@ export class TranslationScheduler {
           totalMs: 0,
         });
         return resultFrom(request, 'cancelled', journal, attempt, itemResults(request, 'cancelled', 'CANCELLED'));
+      }
+      if (pending.beforeDispatch && runtime.paused) {
+        pending.automaticRetries = automaticRetries;
+        runtime.queue.unshift(pending);
+        return null;
+      }
+      if (blocked) {
+        const journal = await transitionBatch(request.taskId, request.batchId, 'failed');
+        return resultFrom(request, 'failed', journal, attempt, itemResults(request, 'failed', blocked));
       }
 
       const budget = await consumeDispatchBudget(

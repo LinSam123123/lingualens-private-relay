@@ -4,6 +4,7 @@ import type {
   ModelListResult,
   ProviderConfig,
   RelayProtocol,
+  RelayReasoningEffort,
   ReportedServiceTier,
   TranslateRequest,
   TranslateResult,
@@ -12,6 +13,7 @@ import {
   buildRelayBody,
   extractRelayText,
   extractServiceTier,
+  normalizeReasoningEffort,
   parseTranslationEnvelope,
   type TranslationEnvelopeItem,
 } from '../shared/relay-protocol.ts';
@@ -55,12 +57,16 @@ function protocolOf(config: ProviderConfig): RelayProtocol {
   return config.protocol === 'responses' ? 'responses' : 'chat-completions';
 }
 
-function statusCode(status: number, body: string, fastMode = false): string {
+function statusCode(status: number, body: string, fastMode = false, reasoningEffort?: RelayReasoningEffort): string {
   if ([400, 403, 422].includes(status) && /x-translation-request-id|translation.request.id/i.test(body)) {
     return 'REQUEST_ID_HEADER_REJECTED';
   }
   if (fastMode && [400, 403, 422].includes(status) && /service[_ -]?tier|priority (?:processing|tier)/i.test(body)) {
     return 'FAST_MODE_REJECTED';
+  }
+  if (normalizeReasoningEffort(reasoningEffort) && [400, 403, 422].includes(status)
+    && /\breasoning[._ -]effort\b|\b(?:unsupported|unknown|unrecognized|invalid) (?:parameter|field):?\s*['"]?reasoning\b/i.test(body)) {
+    return 'REASONING_EFFORT_REJECTED';
   }
   const known: Record<number, string> = {
     400: 'BAD_REQUEST',
@@ -110,7 +116,7 @@ export class RelayAdapter extends BaseProvider {
     if (!response.ok) {
       throw new RelayHttpError(
         response.status,
-        statusCode(response.status, raw.slice(0, 512), this.config.fastMode === true),
+        statusCode(response.status, raw.slice(0, 512), this.config.fastMode === true, this.config.reasoningEffort),
         response.headers.get('Retry-After'),
       );
     }
@@ -165,9 +171,9 @@ export class RelayAdapter extends BaseProvider {
             this.config.model,
             prompt,
             inputJson,
-            this.config.temperature ?? 0.2,
             false,
             this.config.fastMode === true,
+            this.config.reasoningEffort,
           )),
           redirect: options.redirect ?? 'error',
           signal: options.signal ?? AbortSignal.timeout(this.config.timeoutMs ?? 25_000),
@@ -241,9 +247,9 @@ export class RelayAdapter extends BaseProvider {
             this.config.model,
             prompt,
             inputJson,
-            this.config.temperature ?? 0.2,
             true,
             this.config.fastMode === true,
+            this.config.reasoningEffort,
           )),
           redirect: 'error',
           signal: options.signal,
@@ -263,7 +269,7 @@ export class RelayAdapter extends BaseProvider {
       if (options.timing) options.timing.bodyMs = Math.round(performance.now() - bodyStart);
       throw new RelayHttpError(
         response.status,
-        statusCode(response.status, body, this.config.fastMode === true),
+        statusCode(response.status, body, this.config.fastMode === true, this.config.reasoningEffort),
         response.headers.get('Retry-After'),
       );
     }

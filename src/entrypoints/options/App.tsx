@@ -6,6 +6,7 @@ import type {
   MessageResponse,
   ModelListResult,
   ProviderConfig,
+  RelayUsageSummary,
   SecretStatus,
   SelectionModifierKey,
   SelectionTriggerMode,
@@ -25,6 +26,7 @@ import {
 } from '../../shared/url-policy';
 import type { PublicCredentialIsolationProbe } from '../../shared/credential-isolation';
 import { isOrdinaryHttpTabUrl } from '../../shared/translatable-tab';
+import { normalizeReasoningEffort, RELAY_REASONING_EFFORTS } from '../../shared/relay-protocol';
 import type { BatchDiagnostic, TaskTiming } from '../../background/batch-diagnostics';
 
 export function App() {
@@ -41,6 +43,9 @@ export function App() {
   const [saving, setSaving] = useState(false);
   const [loadingModels, setLoadingModels] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [usage, setUsage] = useState<RelayUsageSummary | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [diagnostic, setDiagnostic] = useState<ConnectionTestResult | null>(null);
@@ -56,6 +61,7 @@ export function App() {
   const extensionVersion = browser.runtime.getManifest().version;
 
   const relay = settings.providers[0] ?? DEFAULT_SETTINGS.providers[0];
+  const usageLimits = settings.relayUsageLimits ?? { usd: 0, tokens: 0 };
 
   useEffect(() => {
     void Promise.all([
@@ -129,6 +135,8 @@ export function App() {
       }
       originalPermissionRef.current = permissionOrigin;
       setSettings(response.data);
+      setUsage(null);
+      setUsageError(false);
       setApiKey('');
       setDirty(false);
       await refreshSecret();
@@ -177,9 +185,30 @@ export function App() {
       if (!response.success) throw new Error(response.error);
       setDiagnostic(response.data);
     } catch (error) {
-      setNotice({ ok: false, text: error instanceof Error ? error.message : 'CONNECTION_FAILED' });
+      const code = error instanceof Error ? error.message : 'CONNECTION_FAILED';
+      setNotice({
+        ok: false,
+        text: code === 'RELAY_USAGE_LIMIT_REACHED' ? t('options.relayUsageLimitReached')
+          : code === 'RELAY_USAGE_UNAVAILABLE' ? t('options.relayUsageUnavailable') : code,
+      });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const refreshRelayUsage = async () => {
+    if (usageLoading || dirty) return;
+    setUsageLoading(true);
+    setUsage(null);
+    setUsageError(false);
+    try {
+      const response: MessageResponse<RelayUsageSummary> = await browser.runtime.sendMessage({ type: 'GET_RELAY_USAGE' });
+      if (!response.success) throw new Error(response.error);
+      setUsage(response.data);
+    } catch {
+      setUsageError(true);
+    } finally {
+      setUsageLoading(false);
     }
   };
 
@@ -335,6 +364,9 @@ export function App() {
                   <option value="persistent">{t('options.keyPersistent')}</option>
                 )}
               </select>
+              <span className="block text-xs text-gray-500 mt-2">
+                {t(settings.keyStorageMode === 'session' ? 'options.keySessionRestart' : 'options.keySavedRestart')}
+              </span>
             </Field>
             <Field label={t('options.apiKey')}>
               <input className="input" type="password" autoComplete="new-password" value={apiKey} placeholder={secret.hasKey ? secret.maskedKey ?? 'Configured' : ''} onChange={(e) => { setApiKey(e.target.value); setDirty(true); }} />
@@ -399,6 +431,19 @@ export function App() {
               <datalist id="relay-models">{models.map((model) => <option key={model} value={model} />)}</datalist>
               <button type="button" className="btn-secondary shrink-0" disabled={loadingModels || dirty} onClick={() => void refreshModels()}>{loadingModels ? t('options.loading') : t('options.refreshModels')}</button>
             </div>
+          </Field>
+          <Field label={t('options.reasoningEffort')}>
+            <select
+              className="input"
+              value={relay.reasoningEffort ?? ''}
+              onChange={(event) => updateRelay({ reasoningEffort: normalizeReasoningEffort(event.target.value) })}
+            >
+              <option value="">{t('options.reasoningEffortLevels.default')}</option>
+              {RELAY_REASONING_EFFORTS.map((effort) => (
+                <option key={effort} value={effort}>{t(`options.reasoningEffortLevels.${effort}`)}</option>
+              ))}
+            </select>
+            <span className="block text-xs text-gray-500 mt-2">{t('options.reasoningEffortHelp')}</span>
           </Field>
           <label className="mt-4 flex items-start gap-3 cursor-pointer">
             <input
@@ -531,6 +576,35 @@ export function App() {
           </label>
         </Section>
 
+        <Section title={t('options.relayUsageTitle')}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Field label={t('options.relayUsageUsdLimit')}>
+              <input className="input" type="number" min={0} step="any" value={usageLimits.usd}
+                onChange={(event) => updateSettings({ relayUsageLimits: { ...usageLimits, usd: Number(event.target.value) } })} />
+            </Field>
+            <Field label={t('options.relayUsageTokenLimit')}>
+              <input className="input" type="number" min={0} step={1} value={usageLimits.tokens}
+                onChange={(event) => updateSettings({ relayUsageLimits: { ...usageLimits, tokens: Number(event.target.value) } })} />
+            </Field>
+          </div>
+          <p className="text-xs text-gray-500 mt-3">{t('options.relayUsageHelp')}</p>
+          <button type="button" className="btn-secondary mt-3" disabled={usageLoading || dirty || saving}
+            onClick={() => void refreshRelayUsage()}>
+            {usageLoading ? t('options.loading') : t('options.relayUsageRefresh')}
+          </button>
+          {usageError && <p className="text-xs text-red-600 mt-2" role="status">{t('options.relayUsageUnavailable')}</p>}
+          {usage && !dirty && <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3 text-sm">
+            {([
+              ['relayUsageCost', usage.actualCostUsd?.toLocaleString(uiLang, { style: 'currency', currency: 'USD', maximumFractionDigits: 8 })],
+              ['relayUsageTokens', usage.totalTokens?.toLocaleString(uiLang)],
+              ['relayUsageRemaining', usage.remainingUsd?.toLocaleString(uiLang, { style: 'currency', currency: 'USD', maximumFractionDigits: 8 })],
+            ] as const).map(([label, value]) => <div key={label}>
+              <dt className="text-gray-500">{t(`options.${label}`)}</dt>
+              <dd>{value ?? t('options.relayUsageUnknown')}</dd>
+            </div>)}
+          </dl>}
+        </Section>
+
         <Section title={t('options.languagesAndPrompt')}>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label={t('options.sourceLanguage')}>
@@ -542,6 +616,19 @@ export function App() {
           </div>
           <Field label={t('options.promptTemplate')}>
             <textarea className="input min-h-28 resize-y" maxLength={12_000} value={settings.promptTemplate ?? DEFAULT_SYSTEM_PROMPT} onChange={(e) => updateSettings({ promptTemplate: e.target.value })} />
+          </Field>
+        </Section>
+
+        <Section title={t('options.pageTranslation')}>
+          <Field label={t('options.defaultPageDisplayMode')}>
+            <select
+              className="input"
+              value={settings.defaultPageDisplayMode}
+              onChange={(e) => updateSettings({ defaultPageDisplayMode: e.target.value === 'replace' ? 'replace' : 'bilingual' })}
+            >
+              <option value="bilingual">{t('options.pageDisplayBilingual')}</option>
+              <option value="replace">{t('options.pageDisplayReplace')}</option>
+            </select>
           </Field>
         </Section>
 
@@ -587,7 +674,9 @@ function Diagnostic({ result }: { result: ConnectionTestResult }) {
     ? t('options.redirectNotAllowed')
     : result.message === 'FAST_MODE_REJECTED'
       ? t('options.fastModeRejected')
-      : result.message;
+      : result.message === 'REASONING_EFFORT_REJECTED'
+        ? t('options.reasoningEffortRejected')
+        : result.message;
   return (
     <div className="mt-4 border border-gray-200 rounded-md p-3 text-sm">
       <div className="grid grid-cols-2 gap-2">{rows.map(([label, value]) => <div key={String(label)} className="flex justify-between gap-2"><span className="text-gray-500">{label}</span><strong className={value === true ? 'text-green-700' : value === false ? 'text-red-700' : 'text-gray-500'}>{value === null ? 'N/A' : value ? 'OK' : 'Failed'}</strong></div>)}</div>

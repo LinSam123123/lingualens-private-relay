@@ -56,11 +56,23 @@ test('details, controlled drawers and completed reveal animations schedule only 
   const details = element();
   const drawer = element();
   const trigger = { ...element(), getAttribute: (name) => name === 'aria-controls' ? 'drawer' : null };
+  const nestedMenu = { ...element(), getClientRects: () => [{}] };
+  const wrappedTrigger = {
+    ...element(),
+    closest(selector) { return selector.startsWith('button') ? this : null; },
+    parentElement: { querySelectorAll: () => [], parentElement: { querySelectorAll: () => [nestedMenu], parentElement: root } },
+  };
+  const portalMenu = element();
+  const portalTrigger = {
+    ...element(),
+    closest(selector) { return selector.startsWith('button') ? this : null; },
+    getAttribute: (name) => name === 'aria-owns' ? 'portal' : null,
+  };
   globalThis.document = {
     body: root, documentElement: root,
     addEventListener(name, callback) { handlers.set(name, callback); },
     removeEventListener(name) { handlers.delete(name); },
-    getElementById(id) { return id === 'drawer' ? drawer : null; },
+    getElementById(id) { return id === 'drawer' ? drawer : id === 'portal' ? portalMenu : null; },
   };
   globalThis.MutationObserver = class {
     constructor(fn) { mutation = fn; }
@@ -82,9 +94,13 @@ test('details, controlled drawers and completed reveal animations schedule only 
   handlers.get('toggle')?.({ target: details });
   handlers.get('transitionend')?.({ target: drawer });
   handlers.get('animationend')?.({ target: drawer });
+  handlers.get('pointerover')?.({ target: wrappedTrigger });
+  handlers.get('focusin')?.({ target: portalTrigger });
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.ok(scans.includes(details));
   assert.ok(scans.includes(drawer));
+  assert.ok(scans.includes(nestedMenu));
+  assert.ok(scans.includes(portalMenu));
   assert.equal(scans.includes(root), false);
   assert.equal(scans.filter((el) => el === drawer).length, 1);
   observer.disconnect();

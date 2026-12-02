@@ -38,9 +38,11 @@ export interface ProviderConfig {
   streamTranslations?: boolean;
   /** Explicit opt-in to relay priority processing; never a concurrency multiplier. */
   fastMode?: boolean;
+  reasoningEffort?: RelayReasoningEffort;
 }
 
 export type RelayProtocol = 'chat-completions' | 'responses';
+export type RelayReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 export type ReportedServiceTier = 'auto' | 'default' | 'flex' | 'scale' | 'priority' | 'ultrafast';
 
 export interface ConnectionTestResult {
@@ -115,18 +117,33 @@ export type SelectionTriggerMode = 'icon' | 'instant' | 'modifier' | 'off';
 export type SelectionModifierKey = 'ctrl' | 'alt' | 'shift';
 export type SecretStorageMode = 'session' | 'local' | 'persistent';
 
+export type PageDisplayMode = 'replace' | 'bilingual';
+
 export interface AppSettings {
   defaultProvider: string;
   /** Ordered provider IDs to try when the default provider fails. May be empty. */
   fallbackProviders: string[];
   defaultTargetLang: string;
   defaultSourceLang: string;
+  defaultPageDisplayMode: PageDisplayMode;
   providers: ProviderConfig[];
   promptTemplate?: string;
   chunkingMode: ChunkingMode;
   selectionTriggerMode: SelectionTriggerMode;
   selectionModifierKey: SelectionModifierKey;
   keyStorageMode: SecretStorageMode;
+  relayUsageLimits?: RelayUsageLimits;
+}
+
+export interface RelayUsageLimits {
+  usd: number;
+  tokens: number;
+}
+
+export interface RelayUsageSummary {
+  actualCostUsd: number | null;
+  totalTokens: number | null;
+  remainingUsd: number | null;
 }
 
 export interface SecretStatus {
@@ -152,6 +169,7 @@ export type MessageType =
   | { type: 'GET_SETTINGS' }
   | { type: 'GET_SECRET_STATUS' }
   | { type: 'GET_MODELS' }
+  | { type: 'GET_RELAY_USAGE' }
   | { type: 'TEST_CONNECTION' }
   | { type: 'TRANSLATE_BATCH'; payload: TranslationBatchRequest }
   | { type: 'TASK_CONTROL'; payload: { taskId: string; sessionId: string; action: TaskControlAction; generation?: number } }

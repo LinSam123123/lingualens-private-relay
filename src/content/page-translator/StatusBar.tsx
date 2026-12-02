@@ -67,6 +67,8 @@ export function StatusBar({
   const percent = flags.percent;
   const preparing = running && progress?.total === 0;
   const finished = !running && terminal > 0;
+  const budgetSkippedNodes = progress?.budgetSkippedNodes ?? 0;
+  const showWarning = Boolean(progress?.errors || progress?.unknown || progress?.budgetExhausted || budgetSkippedNodes);
   const label = t(progress ? 'statusBar.expand' : 'popup.translatePage');
   return (
     <div ref={dock} className="st-page-dock" style={{ top }} data-lingualens-ui="true" data-lingualens-build={PRIVATE_BUILD_ID}>
@@ -99,8 +101,8 @@ export function StatusBar({
         aria-controls={progress ? 'st-page-controls' : undefined}
       >
         <span className="st-status-collapsed-mark"><AppLogo className="st-status-collapsed-icon" /></span>
-        {progress && <span className={`st-status-collapsed-badge${progress.errors || progress.unknown ? ' st-dock-error' : ''}`}>
-          {progress.errors || progress.unknown ? '!' : paused ? 'Ⅱ' : running ? (preparing ? '...' : `${percent}%`) : `${percent}%`}
+        {progress && <span className={`st-status-collapsed-badge${showWarning ? ' st-dock-error' : ''}`}>
+          {showWarning ? '!' : paused ? 'Ⅱ' : running ? (preparing ? '...' : `${percent}%`) : `${percent}%`}
         </span>}
       </ActionButton>
     {progress && !collapsed && <div id="st-page-controls" className="st-status-bar" role="region" aria-label={t('statusBar.expand')}
@@ -118,6 +120,7 @@ export function StatusBar({
               percent,
             })}
           {(paused || progress.budgetExhausted || progress.channelDisconnected) && <span> {progress.done}/{progress.total}</span>}
+          {budgetSkippedNodes > 0 && <span className="st-status-err"> {t('statusBar.budgetSkippedNodes', { count: budgetSkippedNodes })}</span>}
           {progress.errors > 0 && <span className="st-status-err"> {t('statusBar.errors', { count: progress.errors })}</span>}
           {progress.unknown > 0 && <span className="st-status-unknown"> {t('statusBar.unknown', { count: progress.unknown })}</span>}
           {flags.showBatchAnomaly && <span className="st-status-unknown"> {t('statusBar.batchAnomaly', { count: flags.anomalyCount })}</span>}

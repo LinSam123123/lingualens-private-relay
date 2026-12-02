@@ -386,6 +386,7 @@ test('incremental requests cannot reset or refund the document fetch budget', as
   await until(() => next.textContent.startsWith('[translated]'));
   dom.add('Third paragraph over budget');
   await until(() => progress.at(-1).budgetExhausted === true);
+  assert.equal(progress.at(-1).budgetSkippedNodes, 1);
   assert.equal(h.calls.length, 2);
   assert.equal(Object.values(h.stored().relayTaskJournal)[0].requestsUsed, 2);
   engine.supplement();
@@ -468,18 +469,35 @@ test('closed native details skip body text and translate it after open, not on e
   assert.equal(node.textContent, 'Article hidden inside native details');
 });
 
-test('visible prose inside a dropdown drawer is not mistaken for menu controls', async () => {
+test('visible dropdown labels and multilingual text translate while hidden and form controls stay original', async () => {
   const dom = mount();
   const node = dom.add('Visible prose in an expandable drawer');
   node.parentElement.className = 'dropdown-content';
-  const menu = dom.add('Menu control should stay original');
-  menu.parentElement.getAttribute = (name) => name === 'role' ? 'menu' : null;
+  const menu = dom.add('Kundenbereich');
+  menu.parentElement.className = 'dropdown-item';
+  menu.parentElement.getAttribute = (name) => name === 'role' ? 'menuitem' : null;
+  const hidden = dom.add('Account verwalten', 0, true);
+  hidden.parentElement.className = 'dropdown-item';
+  const nativeOption = dom.add('Choose a plan');
+  nativeOption.parentElement.tagName = 'OPTION';
+  const japanese = dom.add('\u8a2d\u5b9a');
+  const symbols = dom.add('123 %');
   const h = browserHarness();
   const engine = new PageTranslateEngine();
   await engine.start(options, () => {});
   assert.equal(node.textContent, '[translated] Visible prose in an expandable drawer');
-  assert.equal(menu.textContent, 'Menu control should stay original');
+  assert.equal(menu.textContent, '[translated] Kundenbereich');
+  assert.equal(japanese.textContent, '[translated] \u8a2d\u5b9a');
+  assert.equal(nativeOption.textContent, 'Choose a plan');
+  assert.equal(symbols.textContent, '123 %');
+  assert.equal(hidden.textContent, 'Account verwalten');
+  hidden.parentElement.hidden = false;
+  dom.emit({ type: 'attributes', target: hidden.parentElement, attributeName: 'class' });
+  await until(() => hidden.textContent === '[translated] Account verwalten');
+  assert.deepEqual(h.calls.at(-1).map((item) => item.text), ['Account verwalten']);
   await engine.restore();
+  assert.equal(menu.textContent, 'Kundenbereich');
+  assert.equal(hidden.textContent, 'Account verwalten');
 });
 
 test('automatic continuation selects nearby text before applying the document character cap', async () => {
@@ -493,6 +511,41 @@ test('automatic continuation selects nearby text before applying the document ch
   assert.equal(far.textContent, 'Far offscreen text '.repeat(10));
   assert.equal(h.calls.length, 1);
   await engine.restore();
+});
+
+test('the first scan skips an oversized node and translates shorter text after it', async () => {
+  const dom = mount();
+  const first = dom.add('Overview');
+  const oversized = dom.add('An oversized paragraph. '.repeat(60));
+  const last = dom.add('Account settings');
+  const h = browserHarness();
+  const engine = new PageTranslateEngine();
+  let progress;
+  await engine.start({ ...options, maxPageChars: 50 }, (value) => { progress = value; });
+  assert.deepEqual(h.calls.flat().map((item) => item.text), ['Overview', 'Account settings']);
+  assert.equal(first.textContent, '[translated] Overview');
+  assert.equal(last.textContent, '[translated] Account settings');
+  assert.equal(oversized.textContent, 'An oversized paragraph. '.repeat(60));
+  assert.equal(progress.budgetSkippedNodes, 1);
+  assert.equal(progress.done, 2);
+  await engine.restore();
+});
+
+test('the initial request cap never submits or writes a partial DOM node', async () => {
+  const dom = mount();
+  const longText = 'A long article section. '.repeat(60);
+  const long = dom.add(longText);
+  const label = dom.add('Account settings');
+  const h = browserHarness(1);
+  const engine = new PageTranslateEngine();
+  let progress;
+  await engine.start({ ...options, maxPageRequests: 1, continuous: false }, (value) => { progress = value; });
+  assert.deepEqual(h.calls.flat().map((item) => item.text), ['Account settings']);
+  assert.equal(long.textContent, longText);
+  assert.equal(label.textContent, '[translated] Account settings');
+  assert.equal(progress.budgetSkippedNodes, 1);
+  await engine.restore();
+  assert.equal(label.textContent, 'Account settings');
 });
 
 test('a lost charged journal cannot silently recreate a fresh incremental budget', async () => {

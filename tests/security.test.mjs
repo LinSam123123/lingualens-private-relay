@@ -100,6 +100,7 @@ test('message sender policy restricts options-only operations', () => {
   assert.equal(isOwnExtensionSender({ id: 'other' }, extensionId), false);
   assert.equal(isOptionsSender({ id: extensionId, url: 'chrome-extension://extension-id/options.html' }, extensionId), true);
   assert.equal(isOptionsSender({ id: extensionId, url: 'chrome-extension://extension-id/popup.html' }, extensionId), false);
+  assert.equal(isOptionsSender({ id: extensionId, url: 'https://example.test/options.html' }, extensionId), false);
 });
 
 test('Firefox options sender is recognized by options.html path', () => {

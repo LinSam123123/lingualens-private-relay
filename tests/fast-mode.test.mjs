@@ -72,18 +72,18 @@ test('ordinary mode is unchanged and only boolean true opts into Priority', () =
   assert.equal(DEFAULT_SETTINGS.providers[0].streamTranslations, false);
   for (const protocol of ['chat-completions', 'responses']) {
     for (const streamed of [false, true]) {
-      const oldBody = buildRelayBody(protocol, 'mock-model', 'prompt', '{}', 0.2, streamed);
+      const oldBody = buildRelayBody(protocol, 'mock-model', 'prompt', '{}', streamed);
       for (const disabled of [undefined, false, 'true', 1, {}, null]) {
-        assert.deepEqual(buildRelayBody(protocol, 'mock-model', 'prompt', '{}', 0.2, streamed, disabled), oldBody);
+        assert.deepEqual(buildRelayBody(protocol, 'mock-model', 'prompt', '{}', streamed, disabled), oldBody);
       }
-      assert.deepEqual(buildRelayBody(protocol, 'mock-model', 'prompt', '{}', 0.2, streamed, true), {
+      assert.deepEqual(buildRelayBody(protocol, 'mock-model', 'prompt', '{}', streamed, true), {
         ...oldBody, service_tier: 'priority',
       });
     }
   }
 });
 
-test('both protocols and transports send Priority only when saved opt-in is true', async () => {
+test('both protocols and transports send the saved reasoning effort and respect Priority opt-in', async () => {
   for (const protocol of ['chat-completions', 'responses']) {
     for (const streamed of [false, true]) {
       for (const fastMode of [false, true]) {
@@ -96,9 +96,12 @@ test('both protocols and transports send Priority only when saved opt-in is true
           const body = JSON.parse(init.body);
           assert.equal(body.service_tier, fastMode ? 'priority' : undefined);
           assert.equal(body.stream === true, streamed);
+          assert.equal('temperature' in body, false);
+          assert.deepEqual(body.reasoning, protocol === 'responses' ? { effort: 'low' } : undefined);
+          assert.equal(body.reasoning_effort, protocol === 'chat-completions' ? 'low' : undefined);
           return reply(protocol, streamed, fastMode ? 'priority' : 'default');
         };
-        const adapter = new RelayAdapter(config({ protocol, fastMode }));
+        const adapter = new RelayAdapter(config({ protocol, fastMode, temperature: 0.2, reasoningEffort: 'low' }));
         const metrics = timing();
         if (streamed) {
           const events = [];
@@ -114,6 +117,25 @@ test('both protocols and transports send Priority only when saved opt-in is true
       }
     }
   }
+});
+
+test('an explicit reasoning rejection is reported without a fallback request', async () => {
+  let posts = 0;
+  globalThis.fetch = async (_url, init) => {
+    if (!init.body) return Response.json({ data: [{ id: 'mock-model' }] });
+    posts++;
+    assert.deepEqual(JSON.parse(init.body).reasoning, { effort: 'none' });
+    return Response.json({ error: { param: 'reasoning.effort', message: 'Unsupported value' } }, { status: 400 });
+  };
+  const adapter = new RelayAdapter(config({ protocol: 'responses', reasoningEffort: 'none' }));
+  const result = await adapter.testConnectionDetailed();
+  assert.equal(result.httpStatus, 400);
+  assert.equal(result.message, 'REASONING_EFFORT_REJECTED');
+  assert.equal(posts, 1);
+  await assert.rejects(async () => {
+    for await (const _event of adapter.streamItems(items, languages)) { /* HTTP rejection before events */ }
+  }, { message: 'REASONING_EFFORT_REJECTED' });
+  assert.equal(posts, 2);
 });
 
 test('model lists are unchanged; connection tests distinguish requested and reported tiers', async () => {
@@ -283,7 +305,7 @@ test('content scripts cannot override the saved fast mode in translation payload
   }
 });
 
-test('real settings routing migrates strict opt-in, protects updates, and invalidates cache', async () => {
+test('real settings routing migrates relay options, protects updates, and invalidates cache', async () => {
   const bundled = await build({
     entryPoints: [fileURLToPath(new URL('../src/background/message-router.ts', import.meta.url))],
     bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent',
@@ -337,4 +359,16 @@ test('real settings routing migrates strict opt-in, protects updates, and invali
   assert.equal(disabled.success, true);
   assert.equal(local.settings.providers[0].fastMode, false);
   assert.equal(cacheClears, 2);
+  const withEffort = {
+    ...payload, providers: [{ ...local.settings.providers[0], reasoningEffort: 'none' }],
+  };
+  const savedEffort = await router.handleMessage({ type: 'SAVE_SETTINGS', payload: withEffort }, optionsSender);
+  assert.equal(savedEffort.data.providers[0].reasoningEffort, 'none');
+  assert.equal(cacheClears, 3);
+  const defaultEffort = await router.handleMessage({
+    type: 'SAVE_SETTINGS',
+    payload: { ...payload, providers: [{ ...local.settings.providers[0], reasoningEffort: { effort: 'low' } }] },
+  }, optionsSender);
+  assert.equal(defaultEffort.data.providers[0].reasoningEffort, undefined);
+  assert.equal(cacheClears, 4);
 });

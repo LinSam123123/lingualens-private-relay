@@ -1,4 +1,5 @@
 import type { TranslationItem } from '../../shared/types';
+import { MAX_BATCH_ITEMS } from '../../shared/page-limits.ts';
 
 export interface NetworkItem extends TranslationItem {
   domItemId: string;
@@ -16,11 +17,13 @@ export function splitText(text: string, limit: number): string[] {
   const chunks: string[] = [];
   let remaining = text;
   while (remaining.length > limit) {
-    const region = remaining.slice(0, limit + 1);
+    const region = remaining.slice(0, limit);
     const candidates = [region.lastIndexOf('\n'), region.lastIndexOf('. '), region.lastIndexOf('。'), region.lastIndexOf(' ')];
     const splitAt = Math.max(...candidates);
-    const end = splitAt >= Math.floor(limit * 0.5) ? splitAt + 1 : limit;
-    chunks.push(remaining.slice(0, end).trim());
+    let end = splitAt >= Math.floor(limit * 0.5) ? splitAt + 1 : limit;
+    if (end > 1 && /[\uD800-\uDBFF]/.test(remaining[end - 1])) end--;
+    const chunk = remaining.slice(0, end).trim();
+    if (chunk) chunks.push(chunk);
     remaining = remaining.slice(end).trimStart();
   }
   if (remaining) chunks.push(remaining);
@@ -43,31 +46,54 @@ export function buildBatches(
   items: NetworkItem[],
   maxChars: number,
   maxItems = 0,
+  snapshot?: { maxRequests: number; skipNode: (domItemId: string) => void },
 ): BatchDefinition[] {
-  const batches: BatchDefinition[] = [];
-  let current: NetworkItem[] = [];
+  const batches: NetworkItem[][] = [];
+  let current: NetworkItem[] | undefined;
   let chars = 0;
+  const itemLimit = maxItems > 0 ? Math.min(maxItems, MAX_BATCH_ITEMS) : MAX_BATCH_ITEMS;
 
-  const flush = () => {
-    if (current.length === 0) return;
-    batches.push({
-      batchId: `batch-${String(batches.length + 1).padStart(4, '0')}`,
-      requestId: crypto.randomUUID(),
-      items: current,
-    });
-    current = [];
-    chars = 0;
-  };
-
-  for (const item of items) {
-    const overChars = current.length > 0 && chars + item.text.length > maxChars;
-    const overItems = maxItems > 0 && current.length >= maxItems;
-    if (overChars || overItems) flush();
+  const append = (item: NetworkItem): boolean => {
+    if (!current || chars + item.text.length > maxChars || current.length >= itemLimit) {
+      if (snapshot && batches.length >= snapshot.maxRequests) return false;
+      current = [];
+      batches.push(current);
+      chars = 0;
+    }
     current.push(item);
     chars += item.text.length;
+    return true;
+  };
+
+  if (!snapshot) {
+    items.forEach(append);
+  } else {
+    // Keep a DOM node's chunks together in the plan, even across several requests.
+    for (let start = 0; start < items.length;) {
+      const id = items[start].domItemId;
+      let end = start + 1;
+      while (end < items.length && items[end].domItemId === id) end++;
+      const count = batches.length;
+      const prefix = batches.at(-1);
+      const prefixLength = prefix?.length ?? 0;
+      const prefixChars = chars;
+      let cursor = start;
+      while (cursor < end && append(items[cursor])) cursor++;
+      if (cursor < end) {
+        batches.length = count;
+        if (prefix) prefix.length = prefixLength;
+        current = prefix;
+        chars = prefixChars;
+        snapshot.skipNode(id);
+      }
+      start = end;
+    }
   }
-  flush();
-  return batches;
+  return batches.map((batch, index) => ({
+    batchId: `batch-${String(index + 1).padStart(4, '0')}`,
+    requestId: crypto.randomUUID(),
+    items: batch,
+  }));
 }
 
 export function validateBatchLimits(
@@ -76,7 +102,7 @@ export function validateBatchLimits(
   maxItems = 0,
 ): void {
   if (!Array.isArray(items) || items.length === 0) throw new Error('BATCH_EMPTY');
-  if (maxItems > 0 && items.length > maxItems) throw new Error('BATCH_ITEM_LIMIT');
+  if (items.length > MAX_BATCH_ITEMS || (maxItems > 0 && items.length > maxItems)) throw new Error('BATCH_ITEM_LIMIT');
   const ids = new Set<string>();
   let chars = 0;
   for (const item of items) {

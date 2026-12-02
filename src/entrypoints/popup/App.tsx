@@ -10,6 +10,9 @@ import { openExtensionSidePanel } from '../../shared/side-panel';
 const ERROR_KEYS: Record<string, string> = {
   NO_PROVIDER: 'popup.noProvider',
   TRANSLATION_FAILED: 'popup.translationFailed',
+  REASONING_EFFORT_REJECTED: 'options.reasoningEffortRejected',
+  RELAY_USAGE_LIMIT_REACHED: 'options.relayUsageLimitReached',
+  RELAY_USAGE_UNAVAILABLE: 'options.relayUsageUnavailable',
   PAGE_TRANSLATE_UNAVAILABLE: 'popup.pageTranslateUnavailable',
 };
 
